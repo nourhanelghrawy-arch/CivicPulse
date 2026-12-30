@@ -1,0 +1,11 @@
+# CivicPulse gitignore
+.env
+__pycache__/
+*.pyc
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/uploads/
+data/backups/
+*.log
+.DS_Store

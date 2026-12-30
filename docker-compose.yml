@@ -1,0 +1,44 @@
+# CivicPulse Docker Compose Stack (Agent 13 — DevOps & Infrastructure)
+# Includes optional PostgreSQL 16 parity database for production migration.
+services:
+  civicpulse:
+    build: .
+    container_name: civicpulse-app
+    restart: unless-stopped
+    ports:
+      - "${CIVICPULSE_PORT:-8080}:8080"
+    env_file:
+      - .env
+    environment:
+      CIVICPULSE_ENV: production
+      CIVICPULSE_HOST: 0.0.0.0
+      CIVICPULSE_PORT: 8080
+      CIVICPULSE_COOKIE_SECURE: "false" # Set "true" when behind HTTPS reverse proxy
+      CIVICPULSE_DATA_DIR: /app/data
+    volumes:
+      - civicpulse_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/ready', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Optional PostgreSQL 16 service loaded with production parity schema (db/postgres/001_initial.sql)
+  postgres:
+    image: postgres:16-alpine
+    container_name: civicpulse-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-civicpulse}
+      POSTGRES_USER: ${POSTGRES_USER:-civicpulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-production}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/postgres/001_initial.sql:/docker-entrypoint-initdb.d/001_initial.sql:ro
+    ports:
+      - "5432:5432"
+
+volumes:
+  civicpulse_data:
+  postgres_data:

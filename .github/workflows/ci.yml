@@ -1,0 +1,24 @@
+name: CivicPulse CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Unit, AI, Security & E2E Journey Tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Run Integration Smoke Check
+        run: python scripts/smoke_check.py
+      - name: Verify Online Backup & Integrity
+        run: python scripts/backup.py --db data/civicpulse.db --out data/backups
+      - name: Validate Docker Build (syntax & image)
+        run: docker build -t civicpulse:ci .

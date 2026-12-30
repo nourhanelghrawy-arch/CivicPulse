@@ -17,7 +17,13 @@ from ..ai.service import AIService
 from ..config import Config
 from ..db import Database
 from ..errors import ForbiddenError, NotFoundError, ValidationError
-from ..security import sanitize_csv_cell, save_validated_image, utc_iso, utc_now
+from ..security import (
+    sanitize_csv_cell,
+    utc_iso,
+    utc_now,
+    validate_and_sanitize_image,
+)
+from ..storage import LocalObjectStorage, ObjectStorage
 from .notification_service import AuditService, NotificationService
 
 VALID_STATUSES = (
@@ -57,12 +63,23 @@ class ReportService:
         ai: AIService,
         notifications: NotificationService,
         audit: AuditService,
+        storage: ObjectStorage | None = None,
+        on_change: Any = None,
     ):
         self.db = db
         self.config = config
         self.ai = ai
         self.notifications = notifications
         self.audit = audit
+        self.storage = storage or LocalObjectStorage(config.upload_dir)
+        self._on_change = on_change
+
+    def _notify_change(self) -> None:
+        if callable(self._on_change):
+            try:
+                self._on_change()
+            except Exception:
+                pass
 
     def _parse_incident_row(self, row: dict[str, Any], include_private: bool = False) -> dict[str, Any]:
         out = dict(row)
@@ -77,11 +94,25 @@ class ReportService:
             out.pop("assigned_to_email", None)
         return out
 
-    def _next_tracking_code(self) -> str:
+    def _next_tracking_code(self, conn: Any = None) -> str:
         year = utc_now().year
-        row = self.db.query_one("SELECT COALESCE(MAX(id), 0) AS mx FROM incidents")
-        nxt = int(row["mx"] if row else 0) + 1
-        return f"CP-{year}-{nxt:04d}"
+        if conn is not None:
+            row = conn.execute("SELECT COALESCE(MAX(id), 0) AS mx FROM incidents").fetchone()
+            mx = int(row["mx"] if isinstance(row, dict) else row[0]) if row else 0
+        else:
+            row = self.db.query_one("SELECT COALESCE(MAX(id), 0) AS mx FROM incidents")
+            mx = int(row["mx"] if row else 0)
+        nxt = mx + 1
+        candidate = f"CP-{year}-{nxt:04d}"
+        # Guard against collisions under high concurrency
+        if conn is None:
+            check = self.db.query_one("SELECT 1 AS x FROM incidents WHERE tracking_code = ?", (candidate,))
+        else:
+            check = conn.execute("SELECT 1 AS x FROM incidents WHERE tracking_code = ?", (candidate,)).fetchone()
+        if check:
+            import secrets
+            candidate = f"CP-{year}-{nxt:04d}-{secrets.token_hex(2).upper()}"
+        return candidate
 
     def _district_and_cluster_context(self, district: str, lat: float, lng: float) -> tuple[int, int]:
         d_row = self.db.query_one(
@@ -204,20 +235,21 @@ class ReportService:
             raise ValidationError("Invalid issue category.", field="category")
         is_public = 1 if str(data.get("is_public", "true")).lower() not in ("0", "false", "no") else 0
 
-        # Validate & store photo BEFORE inserting incident if provided
+        # Validate & sanitize photo (strips EXIF/GPS metadata) BEFORE inserting incident
         photo_meta: dict[str, Any] | None = None
         image_bytes: bytes | None = None
+        clean_image_bytes: bytes | None = None
         image_mime = "image/jpeg"
         filename = ""
         if photo_file and photo_file.get("data"):
             image_bytes = photo_file["data"]
             filename = photo_file.get("filename", "")
-            photo_meta = save_validated_image(
-                self.config.upload_dir,
+            photo_meta, clean_image_bytes = validate_and_sanitize_image(
                 image_bytes,
                 filename,
                 self.config.max_upload_bytes,
             )
+            image_bytes = clean_image_bytes
             image_mime = photo_meta["mime_type"]
 
         # Run AI classification + severity/priority scoring
@@ -236,7 +268,6 @@ class ReportService:
         final_category = ai_res["suggested_category"] if user_cat in ("", "auto") else user_cat
         final_status = "triaged" if ai_res["confidence"] >= 0.70 else "submitted"
         dept_id = self._resolve_dept_id(final_category)
-        tracking_code = self._next_tracking_code()
 
         # Default SLA due date derived from severity
         sla_hours = {"critical": 12, "high": 36, "medium": 72, "low": 120}.get(
@@ -244,7 +275,11 @@ class ReportService:
         )
         due_date = utc_iso(utc_now() + dt.timedelta(hours=sla_hours))
 
+        if photo_meta and clean_image_bytes is not None:
+            self.storage.put(photo_meta["storage_key"], clean_image_bytes, photo_meta["mime_type"])
+
         with self.db.transaction() as conn:
+            tracking_code = self._next_tracking_code(conn)
             cur = conn.execute(
                 """
                 INSERT INTO incidents (
@@ -277,7 +312,7 @@ class ReportService:
                     ai_res["suggested_severity"],
                     json.dumps(ai_res["explanation"]),
                     utc_iso(),
-                    is_public,
+                    self.db.expr_bool(bool(is_public)),
                 ),
             )
             incident_id = int(cur.lastrowid)
@@ -374,6 +409,7 @@ class ReportService:
             {"tracking_code": tracking_code, "category": final_category, "duplicates_flagged": len(dups)},
             ip_address,
         )
+        self._notify_change()
 
         return self.get_incident_detail(incident_id, user)
 
@@ -653,6 +689,7 @@ class ReportService:
             {"assigned_to_id": staff_id, "severity": severity, "priority": priority},
             ip_address,
         )
+        self._notify_change()
         return self.get_incident_detail(incident_id, actor)
 
     def transition_status(
@@ -739,6 +776,7 @@ class ReportService:
             {"from": inc["status"], "to": target},
             ip_address,
         )
+        self._notify_change()
         return self.get_incident_detail(incident_id, actor)
 
     def verify_incident(
@@ -802,9 +840,13 @@ class ReportService:
         if data.get("severity") in VALID_SEVERITIES:
             updates.append("severity = ?")
             params.append(data["severity"])
-        if data.get("priority_score") not in (None, ""):
+        if "priority_score" in data and data["priority_score"] not in (None, ""):
+            try:
+                ps = max(1, min(100, int(data["priority_score"])))
+            except (TypeError, ValueError):
+                raise ValidationError("Priority must be a number between 1 and 100.", field="priority_score")
             updates.append("priority_score = ?")
-            params.append(max(1, min(100, int(data["priority_score"]))))
+            params.append(ps)
         if "due_date" in data:
             updates.append("due_date = ?")
             params.append(data["due_date"] or None)
@@ -813,11 +855,12 @@ class ReportService:
             params.append(str(data["resolution_note"] or "").strip()[:600])
         if "is_public" in data:
             updates.append("is_public = ?")
-            params.append(1 if data["is_public"] in (True, 1, "1", "true") else 0)
+            params.append(self.db.expr_bool(data["is_public"] in (True, 1, "1", "true")))
         if updates:
             params.append(incident_id)
             self.db.execute(f"UPDATE incidents SET {', '.join(updates)} WHERE id = ?", params)
             self.audit.log(actor["id"], "incident.update", "incident", incident_id, {"fields": list(data.keys())}, ip_address)
+            self._notify_change()
         return self.get_incident_detail(incident_id, actor)
 
     def add_photo(
@@ -843,12 +886,12 @@ class ReportService:
         if ptype == "report" and not (is_admin or is_owner or is_assigned):
             raise ForbiddenError("You cannot attach photos to this report.")
 
-        meta = save_validated_image(
-            self.config.upload_dir,
+        meta, clean_bytes = validate_and_sanitize_image(
             photo_file["data"],
             photo_file.get("filename", "photo.jpg"),
             self.config.max_upload_bytes,
         )
+        self.storage.put(meta["storage_key"], clean_bytes, meta["mime_type"])
         pid = self.db.execute(
             """
             INSERT INTO incident_photos (
@@ -892,7 +935,7 @@ class ReportService:
             raise ForbiddenError("Only staff or administrators may post internal notes.")
         cid = self.db.execute(
             "INSERT INTO incident_comments (incident_id, author_id, body, is_internal) VALUES (?, ?, ?, ?)",
-            (incident_id, actor["id"], text, internal_flag),
+            (incident_id, actor["id"], text, self.db.expr_bool(bool(internal_flag))),
         )
         if not internal_flag and actor["id"] != inc["reporter_id"]:
             self.notifications.notify(
@@ -971,6 +1014,11 @@ class ReportService:
                 (new_state, actor["id"], now_s, flag_id),
             )
             if dec == "confirm":
+                prev_row = conn.execute(
+                    "SELECT status FROM incidents WHERE id = ?",
+                    (flag["incident_id"],),
+                ).fetchone()
+                prev_status = (prev_row["status"] if isinstance(prev_row, dict) else prev_row[0]) if prev_row else None
                 conn.execute(
                     "UPDATE incidents SET status = 'duplicate', duplicate_of_id = ? WHERE id = ?",
                     (flag["candidate_incident_id"], flag["incident_id"]),
@@ -978,11 +1026,11 @@ class ReportService:
                 conn.execute(
                     """
                     INSERT INTO status_history (incident_id, from_status, to_status, changed_by_id, note)
-                    VALUES (?, (SELECT status FROM incidents WHERE id = ?), 'duplicate', ?, ?)
+                    VALUES (?, ?, 'duplicate', ?, ?)
                     """,
                     (
                         flag["incident_id"],
-                        flag["incident_id"],
+                        prev_status,
                         actor["id"],
                         f"Confirmed duplicate of incident #{flag['candidate_incident_id']} ({int(flag['similarity_score']*100)}% match).",
                     ),
@@ -999,16 +1047,38 @@ class ReportService:
                     flag["incident_id"],
                 )
         self.audit.log(actor["id"], f"duplicate.{new_state}", "duplicate_flag", flag_id, {}, ip_address)
+        self._notify_change()
         return {"id": flag_id, "status": new_state}
+
+    def get_photo_bytes(self, key: str) -> bytes | None:
+        return self.storage.get(key)
 
     def reanalyze_incident(self, incident_id: int, actor: dict[str, Any]) -> dict[str, Any]:
         inc = self.db.query_one("SELECT * FROM incidents WHERE id = ?", (incident_id,))
         if not inc:
             raise NotFoundError("Incident not found.")
+        photo_row = self.db.query_one(
+            """
+            SELECT storage_key, mime_type, original_name FROM incident_photos
+            WHERE incident_id = ? AND photo_type = 'report'
+            ORDER BY id ASC LIMIT 1
+            """,
+            (incident_id,),
+        )
+        img_bytes = None
+        img_mime = "image/jpeg"
+        img_name = ""
+        if photo_row:
+            img_bytes = self.storage.get(photo_row["storage_key"])
+            img_mime = photo_row["mime_type"]
+            img_name = photo_row["original_name"]
         district_open, nearby = self._district_and_cluster_context(inc["district"], inc["latitude"], inc["longitude"])
         res = self.ai.analyze_report(
             title=inc["title"],
             description=inc["description"],
+            image_bytes=img_bytes,
+            image_mime=img_mime,
+            filename=img_name,
             district_open_count=district_open,
             nearby_cluster_count=nearby,
             user_category=inc["category"],
@@ -1033,10 +1103,18 @@ class ReportService:
                 incident_id,
             ),
         )
+        self._notify_change()
         return self.get_incident_detail(incident_id, actor)
 
-    def export_csv(self) -> bytes:
-        res = self.list_incidents(user={"role": "admin", "id": 0}, scope="all", limit=300)
+    def export_csv(
+        self,
+        *,
+        status: str = "",
+        category: str = "",
+        severity: str = "",
+        district: str = "",
+        q: str = "",
+    ) -> bytes:
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(
@@ -1046,26 +1124,47 @@ class ReportService:
                 "Assigned To", "AI Provider", "AI Confidence", "Created At", "Resolved At",
             ]
         )
-        for i in res["items"]:
-            writer.writerow(
-                [
-                    sanitize_csv_cell(i["tracking_code"]),
-                    sanitize_csv_cell(i["title"]),
-                    sanitize_csv_cell(i["category"]),
-                    sanitize_csv_cell(i["status"]),
-                    sanitize_csv_cell(i["severity"]),
-                    i["priority_score"],
-                    sanitize_csv_cell(i["district"]),
-                    sanitize_csv_cell(i["address"]),
-                    i["latitude"],
-                    i["longitude"],
-                    sanitize_csv_cell(i.get("assigned_to_name") or ""),
-                    sanitize_csv_cell(i.get("ai_provider") or ""),
-                    i.get("ai_confidence") or 0,
-                    i["created_at"],
-                    i.get("resolved_at") or "",
-                ]
+        offset = 0
+        page_size = 300
+        while True:
+            res = self.list_incidents(
+                user={"role": "admin", "id": 0},
+                scope="all",
+                status=status,
+                category=category,
+                severity=severity,
+                district=district,
+                q=q,
+                sort="newest",
+                limit=page_size,
+                offset=offset,
             )
+            batch = res["items"]
+            if not batch:
+                break
+            for i in batch:
+                writer.writerow(
+                    [
+                        sanitize_csv_cell(i["tracking_code"]),
+                        sanitize_csv_cell(i["title"]),
+                        sanitize_csv_cell(i["category"]),
+                        sanitize_csv_cell(i["status"]),
+                        sanitize_csv_cell(i["severity"]),
+                        i["priority_score"],
+                        sanitize_csv_cell(i["district"]),
+                        sanitize_csv_cell(i["address"]),
+                        i["latitude"],
+                        i["longitude"],
+                        sanitize_csv_cell(i.get("assigned_to_name") or ""),
+                        sanitize_csv_cell(i.get("ai_provider") or ""),
+                        i.get("ai_confidence") or 0,
+                        i["created_at"],
+                        i.get("resolved_at") or "",
+                    ]
+                )
+            if len(batch) < page_size:
+                break
+            offset += page_size
         return buf.getvalue().encode("utf-8-sig")
 
     def open311_services(self) -> list[dict[str, Any]]:

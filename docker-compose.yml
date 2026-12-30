@@ -1,29 +1,46 @@
-# CivicPulse Docker Compose Stack (Agent 13 — DevOps & Infrastructure)
-# Includes optional PostgreSQL 16 parity database for production migration.
+# CivicPulse Docker Compose Stack (Local / Single-Host Development & Staging)
+# Usage:
+#   Default (SQLite + local storage):  docker compose up --build -d
+#   With PostgreSQL 16 + Redis 7:      docker compose --profile postgres up --build -d
+#   Full production stack (TLS/S3):    docker compose -f docker-compose.prod.yml up --build -d
+
 services:
   civicpulse:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_PROD_DEPS: "true"
     container_name: civicpulse-app
     restart: unless-stopped
+    init: true
     ports:
       - "${CIVICPULSE_PORT:-8080}:8080"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      CIVICPULSE_ENV: production
-      CIVICPULSE_HOST: 0.0.0.0
-      CIVICPULSE_PORT: 8080
-      CIVICPULSE_COOKIE_SECURE: "false" # Set "true" when behind HTTPS reverse proxy
+      CIVICPULSE_ENV: ${CIVICPULSE_ENV:-production}
+      CIVICPULSE_HOST: "0.0.0.0"
+      CIVICPULSE_PORT: "8080"
+      CIVICPULSE_COOKIE_SECURE: ${CIVICPULSE_COOKIE_SECURE:-false}
+      CIVICPULSE_SEED_DEMO: ${CIVICPULSE_SEED_DEMO:-false}
       CIVICPULSE_DATA_DIR: /app/data
+      DATABASE_URL: ${DATABASE_URL:-}
+      REDIS_URL: ${REDIS_URL:-}
     volumes:
       - civicpulse_data:/app/data
+    read_only: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/ready', timeout=4)"]
-      interval: 30s
+      interval: 20s
       timeout: 5s
       retries: 3
+      start_period: 15s
 
-  # Optional PostgreSQL 16 service loaded with production parity schema (db/postgres/001_initial.sql)
   postgres:
     image: postgres:16-alpine
     container_name: civicpulse-postgres
@@ -32,13 +49,37 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-civicpulse}
       POSTGRES_USER: ${POSTGRES_USER:-civicpulse}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-production}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./db/postgres/001_initial.sql:/docker-entrypoint-initdb.d/001_initial.sql:ro
+      - ./db/postgres/002_production_hardening.sql:/docker-entrypoint-initdb.d/002_production_hardening.sql:ro
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-civicpulse} -d $${POSTGRES_DB:-civicpulse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: civicpulse-redis
+    profiles: ["postgres", "redis"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redis_data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
 volumes:
   civicpulse_data:
   postgres_data:
+  redis_data:

@@ -1,4 +1,4 @@
-name: CivicPulse CI
+name: CivicPulse CI/CD
 
 on:
   push:
@@ -6,19 +6,107 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+  security-events: write
+
 jobs:
-  test-and-verify:
+  unit-and-security-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run Unit, AI, Security & E2E Journey Tests
+      - name: Run Full Unit, AI, Security, Regression & E2E Tests (SQLite)
         run: python -m unittest discover -s tests -p "test_*.py" -v
-      - name: Run Integration Smoke Check
+      - name: Run Live Integration Smoke Check
         run: python scripts/smoke_check.py
-      - name: Verify Online Backup & Integrity
-        run: python scripts/backup.py --db data/civicpulse.db --out data/backups
-      - name: Validate Docker Build (syntax & image)
+      - name: Verify Online Backup & Restore Roundtrip
+        run: |
+          python scripts/backup.py --db data/civicpulse.db --out data/backups
+          BACKUP=$(ls -t data/backups/*.db | head -n 1)
+          python scripts/restore.py --from "$BACKUP" --db /tmp/civicpulse-restored.db
+      - name: Run Static Security Scan (Bandit)
+        run: |
+          pip install --no-cache-dir bandit
+          bandit -r backend server.py scripts -ll -ii --skip B101,B311
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: civicpulse_test
+          POSTGRES_USER: civicpulse
+          POSTGRES_PASSWORD: ci-test-password
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      DATABASE_URL: postgresql://civicpulse:ci-test-password@127.0.0.1:5432/civicpulse_test
+      CIVICPULSE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Production Dependencies
+        run: pip install --no-cache-dir -r requirements-prod.txt
+      - name: Verify PostgreSQL Migrations, Seed & Live Boot
+        run: |
+          python -c "
+          from backend.config import Config
+          from server import create_app
+          cfg = Config.from_env({'port': 0, 'seed_demo_data': True})
+          httpd, ctx = create_app(cfg, enable_logging=False)
+          assert ctx['db'].dialect == 'postgres'
+          assert ctx['db'].ping()
+          print('PG_MIGRATIONS:', ctx['db'].get_applied_migrations())
+          print('PG_INCIDENTS:', ctx['db'].query_one('SELECT COUNT(*) AS c FROM incidents'))
+          httpd.server_close()
+          ctx['db'].close_all()
+          "
+      - name: Verify Immutable Audit Log Trigger (PostgreSQL)
+        run: |
+          python -c "
+          import psycopg
+          conn = psycopg.connect('$DATABASE_URL')
+          try:
+              with conn.cursor() as cur:
+                  try:
+                      cur.execute('DELETE FROM audit_logs')
+                      raise AssertionError('Expected immutable trigger to block DELETE')
+                  except Exception as e:
+                      assert 'immutable' in str(e).lower(), e
+                      print('PG_AUDIT_IMMUTABLE_OK')
+          finally:
+              conn.close()
+          "
+
+  container-build-and-scan:
+    runs-on: ubuntu-latest
+    needs: [unit-and-security-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Production Docker Image
         run: docker build -t civicpulse:ci .
+      - name: Container Smoke Test
+        run: |
+          docker run -d --name cp-smoke -p 8080:8080 -e CIVICPULSE_ENV=development -e CIVICPULSE_SEED_DEMO=true civicpulse:ci
+          sleep 4
+          curl -fsS http://127.0.0.1:8080/api/ready | grep '"status": "ready"'
+          docker rm -f cp-smoke
+      - name: Run Trivy Vulnerability Scanner
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: civicpulse:ci
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          exit-code: "0"

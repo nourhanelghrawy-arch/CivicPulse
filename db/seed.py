@@ -108,9 +108,9 @@ def seed_database(db: Database, config: Config) -> None:
         uid = db.execute(
             """
             INSERT INTO users (email, full_name, role, password_hash, phone, department_id, job_title, avatar_initials, is_active)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (email, name, role, hash_password(pw), phone, dept_ids.get(dcode) if dcode else None, title, make_initials(name)),
+            (email, name, role, hash_password(pw), phone, dept_ids.get(dcode) if dcode else None, title, make_initials(name), db.expr_bool(True)),
         )
         user_ids[email] = uid
 
@@ -148,7 +148,7 @@ def seed_database(db: Database, config: Config) -> None:
                 ai_provider, ai_confidence, ai_suggested_category, ai_suggested_severity,
                 ai_explanation, ai_analyzed_at, verified_by_id, verified_at, resolution_note,
                 resolved_at, is_public, upvote_count, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code, title, desc, cat, status,
@@ -162,6 +162,7 @@ def seed_database(db: Database, config: Config) -> None:
                 utc_iso(resolved_dt) if resolved_dt else None,
                 res_note,
                 utc_iso(resolved_dt) if resolved_dt else None,
+                db.expr_bool(True),
                 upvotes,
                 utc_iso(created_dt),
                 utc_iso(resolved_dt or created_dt),

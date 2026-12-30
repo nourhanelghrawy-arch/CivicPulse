@@ -139,7 +139,7 @@ export async function renderAdminIncidents(container, queryStr = '') {
         <p class="page-subtitle">Filter, triage, assign field staff, inspect AI scores, and export records.</p>
       </div>
       <div class="flex gap-2">
-        <a href="/api/incidents/export.csv" class="btn btn-secondary btn-sm">${icon('download', 14)} Export CSV</a>
+        <a href="/api/incidents/export.csv" id="ai-export-csv" class="btn btn-secondary btn-sm">${icon('download', 14)} Export CSV</a>
         <a href="#/report" class="btn btn-primary btn-sm">${icon('plus', 14)} New Incident</a>
       </div>
     </div>
@@ -170,22 +170,31 @@ export async function renderAdminIncidents(container, queryStr = '') {
     <div id="ai-table">${loadingSkeleton(6)}</div>
   `;
 
+  let pageOffset = 0;
+  const pageSize = 50;
+
   async function load() {
-    const p = new URLSearchParams({ scope: 'all', limit: '150', sort: container.querySelector('#ai-sort').value });
+    const p = new URLSearchParams({ scope: 'all', limit: String(pageSize), offset: String(pageOffset), sort: container.querySelector('#ai-sort').value });
+    const exportP = new URLSearchParams();
     const q = container.querySelector('#ai-q').value.trim();
     const st = container.querySelector('#ai-status').value;
     const cat = container.querySelector('#ai-cat').value;
     const sev = container.querySelector('#ai-sev').value;
-    if (q) p.set('q', q);
-    if (st) p.set('status', st);
-    if (cat) p.set('category', cat);
-    if (sev) p.set('severity', sev);
+    if (q) { p.set('q', q); exportP.set('q', q); }
+    if (st) { p.set('status', st); exportP.set('status', st); }
+    if (cat) { p.set('category', cat); exportP.set('category', cat); }
+    if (sev) { p.set('severity', sev); exportP.set('severity', sev); }
+    const expLink = container.querySelector('#ai-export-csv');
+    if (expLink) expLink.href = `/api/incidents/export.csv${exportP.toString() ? `?${exportP.toString()}` : ''}`;
+
     const res = await api.get(`/api/incidents?${p.toString()}`);
     const slot = container.querySelector('#ai-table');
     if (!res.items.length) {
       slot.innerHTML = emptyState({ title: 'No matching incidents', description: 'Try broadening your filters or search query.' });
       return;
     }
+    const startIdx = pageOffset + 1;
+    const endIdx = Math.min(pageOffset + res.items.length, res.total);
     slot.innerHTML = `
       <div class="card">
         <div class="table-wrap">
@@ -209,13 +218,22 @@ export async function renderAdminIncidents(container, queryStr = '') {
             </tbody>
           </table>
         </div>
+        <div class="flex items-center justify-between" style="padding:12px 16px;border-top:1px solid var(--border-subtle)">
+          <span class="text-xs muted">Showing ${startIdx}–${endIdx} of ${res.total}</span>
+          <div class="flex gap-2">
+            <button type="button" class="btn btn-secondary btn-sm" id="ai-prev" ${pageOffset === 0 ? 'disabled' : ''}>Previous</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="ai-next" ${endIdx >= res.total ? 'disabled' : ''}>Next</button>
+          </div>
+        </div>
       </div>
     `;
     slot.querySelectorAll('[data-go]').forEach((row) => row.addEventListener('click', () => { window.location.hash = row.dataset.go; }));
+    slot.querySelector('#ai-prev')?.addEventListener('click', () => { pageOffset = Math.max(0, pageOffset - pageSize); load(); });
+    slot.querySelector('#ai-next')?.addEventListener('click', () => { pageOffset += pageSize; load(); });
   }
 
-  container.querySelector('#ai-q').addEventListener('input', debounce(load, 250));
-  ['#ai-status', '#ai-cat', '#ai-sev', '#ai-sort'].forEach((sel) => container.querySelector(sel).addEventListener('change', load));
+  container.querySelector('#ai-q').addEventListener('input', debounce(() => { pageOffset = 0; load(); }, 250));
+  ['#ai-status', '#ai-cat', '#ai-sev', '#ai-sort'].forEach((sel) => container.querySelector(sel).addEventListener('change', () => { pageOffset = 0; load(); }));
   await load();
 }
 
@@ -330,9 +348,12 @@ export async function renderAdminUsers(container) {
                   <td class="text-xs muted">${u.role === 'staff' ? `${u.active_tasks || 0} active tasks` : `${u.reports_count || 0} reports`}</td>
                   <td>${u.is_active ? '<span class="badge status-resolved">Active</span>' : '<span class="badge status-rejected">Inactive</span>'}</td>
                   <td>
-                    ${u.id !== store.user.id
-                      ? `<button class="btn btn-sm btn-secondary" data-toggle-uid="${u.id}" data-active="${u.is_active ? 0 : 1}">${u.is_active ? 'Deactivate' : 'Activate'}</button>`
-                      : '<span class="text-xs muted">You</span>'}
+                    <div class="flex gap-1">
+                      <button class="btn btn-sm btn-secondary" data-edit-uid="${u.id}">Edit</button>
+                      ${u.id !== store.user.id
+                        ? `<button class="btn btn-sm btn-ghost" data-toggle-uid="${u.id}" data-active="${u.is_active ? 0 : 1}">${u.is_active ? 'Deactivate' : 'Activate'}</button>`
+                        : '<span class="text-xs muted" style="align-self:center">You</span>'}
+                    </div>
                   </td>
                 </tr>
               `).join('')}
@@ -341,6 +362,56 @@ export async function renderAdminUsers(container) {
         </div>
       </div>
     `;
+    container.querySelectorAll('[data-edit-uid]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = res.items.find((x) => x.id === Number(btn.dataset.editUid));
+        if (!target) return;
+        openModal({
+          title: `Edit ${target.full_name}`,
+          bodyHtml: `
+            <form id="edit-user-form" class="form-grid">
+              <div id="eu-err"></div>
+              <div class="field"><label class="field-label">Full Name</label><input id="eu-name" class="input" value="${esc(target.full_name)}" required /></div>
+              <div class="grid grid-2">
+                <div class="field"><label class="field-label">Role</label>
+                  <select id="eu-role" class="select" ${target.id === store.user.id ? 'disabled' : ''}>
+                    <option value="citizen" ${target.role === 'citizen' ? 'selected' : ''}>Citizen</option>
+                    <option value="staff" ${target.role === 'staff' ? 'selected' : ''}>Maintenance Staff</option>
+                    <option value="admin" ${target.role === 'admin' ? 'selected' : ''}>Administrator</option>
+                  </select>
+                </div>
+                <div class="field"><label class="field-label">Department</label>
+                  <select id="eu-dept" class="select"><option value="">None</option>${depts.map((d) => `<option value="${d.id}" ${target.department_id === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+                </div>
+              </div>
+              <div class="field"><label class="field-label">Job Title</label><input id="eu-title" class="input" value="${esc(target.job_title || '')}" /></div>
+              <div class="field"><label class="field-label">Phone</label><input id="eu-phone" class="input" value="${esc(target.phone || '')}" /></div>
+              <button type="submit" class="btn btn-primary w-full">Save Changes</button>
+            </form>
+          `,
+          onMount: (modal, close) => {
+            modal.querySelector('#edit-user-form').addEventListener('submit', async (ev) => {
+              ev.preventDefault();
+              try {
+                const payload = {
+                  full_name: modal.querySelector('#eu-name').value.trim(),
+                  department_id: modal.querySelector('#eu-dept').value || null,
+                  job_title: modal.querySelector('#eu-title').value.trim(),
+                  phone: modal.querySelector('#eu-phone').value.trim(),
+                };
+                if (target.id !== store.user.id) payload.role = modal.querySelector('#eu-role').value;
+                await api.patch(`/api/users/${target.id}`, payload);
+                toast('User updated.', 'success');
+                close();
+                load();
+              } catch (err) {
+                modal.querySelector('#eu-err').innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
+              }
+            });
+          },
+        });
+      });
+    });
     container.querySelectorAll('[data-toggle-uid]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
@@ -403,31 +474,98 @@ export async function renderAuditLogs(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>Security &amp; Operations Audit Log</h1>
-        <p class="page-subtitle">Immutable trail of authentication events, assignments, status transitions, and admin actions.</p>
+        <h1>Security Audit &amp; Notification Deliveries</h1>
+        <p class="page-subtitle">Immutable trail of authentication events, operations actions, and email/SMS delivery attempts.</p>
       </div>
+    </div>
+    <div class="tabs mb-4">
+      <button class="tab active" data-atab="audit">Audit Logs</button>
+      <button class="tab" data-atab="deliveries">Notification Deliveries</button>
     </div>
     <div id="aud-body">${loadingSkeleton(6)}</div>
   `;
-  const res = await api.get('/api/audit-logs?limit=100');
-  container.querySelector('#aud-body').innerHTML = `
-    <div class="card">
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Entity</th><th>IP</th></tr></thead>
-          <tbody>
-            ${res.items.map((l) => `
-              <tr>
-                <td class="mono text-xs muted">${formatDateTime(l.created_at)}</td>
-                <td class="text-sm">${esc(l.actor_name || 'Anonymous')} ${l.actor_role ? `<span class="badge badge-neutral">${esc(l.actor_role)}</span>` : ''}</td>
-                <td class="mono text-xs font-semibold">${esc(l.action)}</td>
-                <td class="mono text-xs">${esc(l.entity_type)}#${esc(l.entity_id)}</td>
-                <td class="mono text-xs muted">${esc(l.ip_address || '—')}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
+  let offset = 0;
+  const pageSize = 50;
+
+  async function loadAudit() {
+    const res = await api.get(`/api/audit-logs?limit=${pageSize}&offset=${offset}`);
+    const end = Math.min(offset + res.items.length, res.total);
+    container.querySelector('#aud-body').innerHTML = `
+      <div class="card">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Entity</th><th>IP</th></tr></thead>
+            <tbody>
+              ${res.items.map((l) => `
+                <tr>
+                  <td class="mono text-xs muted">${formatDateTime(l.created_at)}</td>
+                  <td class="text-sm">${esc(l.actor_name || 'Anonymous')} ${l.actor_role ? `<span class="badge badge-neutral">${esc(l.actor_role)}</span>` : ''}</td>
+                  <td class="mono text-xs font-semibold">${esc(l.action)}</td>
+                  <td class="mono text-xs">${esc(l.entity_type)}#${esc(l.entity_id)}</td>
+                  <td class="mono text-xs muted">${esc(l.ip_address || '—')}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="flex items-center justify-between" style="padding:12px 16px;border-top:1px solid var(--border-subtle)">
+          <span class="text-xs muted">Showing ${res.total ? offset + 1 : 0}–${end} of ${res.total}</span>
+          <div class="flex gap-2">
+            <button type="button" class="btn btn-secondary btn-sm" id="aud-prev" ${offset === 0 ? 'disabled' : ''}>Previous</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="aud-next" ${end >= res.total ? 'disabled' : ''}>Next</button>
+          </div>
+        </div>
       </div>
-    </div>
-  `;
+    `;
+    container.querySelector('#aud-prev')?.addEventListener('click', () => { offset = Math.max(0, offset - pageSize); loadAudit(); });
+    container.querySelector('#aud-next')?.addEventListener('click', () => { offset += pageSize; loadAudit(); });
+  }
+
+  async function loadDeliveries() {
+    const res = await api.get('/api/notifications/deliveries?scope=all');
+    const items = res.items || [];
+    container.querySelector('#aud-body').innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <h3>Multi-Channel Delivery Queue (${items.length})</h3>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-retry-deliv">Retry Pending</button>
+        </div>
+        ${items.length ? `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Time</th><th>Channel</th><th>Recipient</th><th>Subject</th><th>Status</th><th>Attempts</th></tr></thead>
+              <tbody>
+                ${items.map((d) => `
+                  <tr>
+                    <td class="mono text-xs muted">${formatDateTime(d.created_at)}</td>
+                    <td><span class="badge badge-neutral">${esc(d.channel)}</span></td>
+                    <td class="mono text-xs">${esc(d.recipient)}</td>
+                    <td class="text-xs">${esc(d.subject)}${d.last_error ? `<div class="muted">${esc(d.last_error)}</div>` : ''}</td>
+                    <td><span class="badge ${d.status === 'sent' ? 'status-resolved' : (d.status === 'failed' ? 'status-rejected' : 'sev-medium')}">${esc(d.status)}</span></td>
+                    <td class="mono text-xs">${d.attempts}/${d.max_attempts}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="card-body">${emptyState({ title: 'No external deliveries logged yet', description: 'Email and SMS delivery records appear here when triggered.' })}</div>`}
+      </div>
+    `;
+    container.querySelector('#btn-retry-deliv')?.addEventListener('click', async () => {
+      try {
+        const r = await api.post('/api/notifications/deliveries/retry', {});
+        toast(`Processed ${r.processed}: ${r.sent} sent, ${r.failed} failed.`, 'info');
+        loadDeliveries();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }
+
+  container.querySelectorAll('[data-atab]').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      container.querySelectorAll('[data-atab]').forEach((t) => t.classList.remove('active'));
+      tab.classList.add('active');
+      if (tab.dataset.atab === 'deliveries') loadDeliveries(); else loadAudit();
+    });
+  });
+  await loadAudit();
 }

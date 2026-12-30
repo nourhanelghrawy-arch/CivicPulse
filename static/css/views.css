@@ -16,6 +16,7 @@
   gap: 48px;
   align-items: center;
 }
+.hero-grid > * { min-width: 0; }
 .hero-kicker {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 6px 14px; border-radius: var(--r-full);
@@ -262,8 +263,12 @@
 
 /* Responsive Overrides */
 @media (max-width: 960px) {
-  .hero { padding: 48px 0; }
-  .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .hero { padding: 40px 0; }
+  .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .hero-stats-card { padding: 18px; }
+  .hero-stat-grid { gap: 10px; }
+  .hero-stat-box { padding: 12px; min-width: 0; }
+  .hero-stat-num { font-size: 1.45rem; }
   .compare-grid { grid-template-columns: minmax(0, 1fr); }
   .cp-map.tall { height: 400px; }
 }

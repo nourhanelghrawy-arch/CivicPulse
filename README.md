@@ -59,6 +59,7 @@ python scripts/load_test.py
 ```
 
 ## Documentation Index
+- [FINAL_COMPLETION_REPORT.md](FINAL_COMPLETION_REPORT.md) — Production readiness completion report & verified results
 - [HANDOVER.md](HANDOVER.md) — Living phase-by-phase handover document
 - [TASK_BOARD.md](TASK_BOARD.md) — 15-agent organization task board & DoD
 - [docs/01-market-research.md](docs/01-market-research.md) — Competitive research & market gaps
@@ -69,8 +70,9 @@ python scripts/load_test.py
 - [docs/06-test-report.md](docs/06-test-report.md) — Test execution report
 - [docs/07-performance-report.md](docs/07-performance-report.md) — Load benchmark & query-plan verification
 - [docs/08-final-delivery-report.md](docs/08-final-delivery-report.md) — 15-agent sign-off & known limitations
+- [docs/09-deployment-and-recovery.md](docs/09-deployment-and-recovery.md) — Docker, TLS, PostgreSQL, S3, Prometheus & backup/restore guide
 
 ## Known Limitations
-- Local environment lacks Node.js/npm/Docker/PostgreSQL; Docker image build and Postgres runtime execution are provided via validated manifests but **not executed on this machine**.
-- No external LLM/Vision API key is configured in this environment; AI runs in transparent `local-xai` mode until `GEMINI_API_KEY` or `OPENAI_API_KEY` is provided.
-- Password-reset emails and SMS alerts are outside the zero-dependency local setup (in-app notifications are fully implemented).
+- Local environment lacks Node.js/npm/Playwright (Firefox/WebKit), Docker, and live PostgreSQL/Redis/MinIO servers; production configs and adapters are implemented and unit-tested locally, while live Postgres/container execution runs in `.github/workflows/ci.yml`.
+- No live `GEMINI_API_KEY` or `OPENAI_API_KEY` is configured locally; AI runs in transparent `local-xai` mode until configured (external provider retry/failover tested via controlled doubles).
+- No SMTP/Twilio credentials are configured locally; in-app notifications work end to end and SMTP/SMS delivery tracking & retry queues are verified via mocks.

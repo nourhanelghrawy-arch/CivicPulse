@@ -1,6 +1,6 @@
 # CivicPulse — 15-Agent Organization & Task Board
 
-**Last Updated:** 2026-12-30 (Phase 1 Complete)  
+**Last Updated:** 2026-12-30 (Production Readiness Hardening Complete — 33/33 Tests)  
 **Execution Transparency:** This environment runs a single orchestrator agent with access to subagents (`invoke_subagent`). Where parallel subagents are used, they are explicitly marked `[SUBAGENT]`; sequential role executions are marked `[SEQUENTIAL]`. No agent activity is fabricated.
 
 ## Definition of Done (Shared Across All 15 Agents)
@@ -33,6 +33,10 @@ A feature is complete ONLY when:
 | T-13 | Agent 13 — DevOps & Infra | Delivery | Dockerfile, docker-compose, `.env.example`, GitHub Actions CI, logging, health/ready endpoints | T-08 | SEQUENTIAL | DONE | `Dockerfile`, `docker-compose.yml`, `.env.example`, `.github/workflows/ci.yml` |
 | T-14 | Agent 14 — Performance | Delivery | Query plan/index verification, caching/compression, load test script & benchmark report | T-08, T-09 | SEQUENTIAL | DONE | `scripts/load_test.py`, `docs/07-performance-report.md` (240/240 OK, 295–723 RPS) |
 | T-15 | Agent 15 — Integration Director | Delivery | Final E2E verification, browser visual check, 15-agent sign-off, handover & docs | ALL | SEQUENTIAL | DONE | `docs/08-final-delivery-report.md`, `HANDOVER.md`, Chrome screenshot verified |
+| T-16 | Agents 1, 9, 13 | Delivery | Dual SQLite/PostgreSQL adapter, migration `002`, `docker-compose.prod.yml`, Caddy/Nginx, Prometheus/alerts, backup/restore | T-09, T-13 | SEQUENTIAL | DONE | `backend/db.py`, `db/*/002_production_hardening.sql`, `scripts/restore.py`, `docs/09-deployment-and-recovery.md` |
+| T-17 | Agents 10, 11 | Quality | TOTP MFA (RFC 6238), password reset, email verify, session revoke, EXIF stripping, private photo cache fix, immutable audit trigger, AI retry/failover chain | T-10, T-11 | SEQUENTIAL | DONE | `backend/security.py`, `backend/services/auth_service.py`, `backend/ai/*.py`, `tests/test_production_readiness.py` |
+| T-18 | Agents 6, 8, 12 | Engineering | SMTP/SMS notification queue & prefs, S3 SigV4 storage, Redis RESP2 limiter/cache, Profile/Security UI, Staff filters, Admin pagination/edit/deliveries, bug fixes | T-06, T-08 | SEQUENTIAL | DONE | `backend/storage.py`, `backend/services/notification_service.py`, `static/js/views/profile.js`, **33/33 PASS**, `JS_AUDIT issues=0` |
+| T-19 | Agent 15 | Delivery | Final production readiness report, updated docs, Chrome visual verification | T-16–T-18 | SEQUENTIAL | DONE | `FINAL_COMPLETION_REPORT.md`, 4 Chrome screenshots verified |
 
 ## Phase Status Tracker
 - [x] **Phase 1** — Research and discovery

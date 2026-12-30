@@ -184,8 +184,12 @@ export async function renderLogin(container) {
           </div>
           <button type="submit" class="btn btn-primary w-full" id="login-btn">Sign In</button>
         </form>
-        <p class="text-sm muted mt-4" style="text-align:center">New citizen? <a href="#/register" class="font-semibold">Create an account</a></p>
+        <p class="text-sm muted mt-4" style="text-align:center">
+          <a href="#/forgot-password" class="font-semibold">Forgot password?</a> ·
+          New citizen? <a href="#/register" class="font-semibold">Create an account</a>
+        </p>
 
+        ${store.meta.seed_demo_enabled ? `
         <div class="demo-cred-box">
           <div class="font-semibold mb-1">Evaluation Demo Accounts (password: <span class="mono">CivicPulse123!</span>)</div>
           <button type="button" class="demo-cred-btn" data-demo="citizen@civicpulse.local">
@@ -197,7 +201,7 @@ export async function renderLogin(container) {
           <button type="button" class="demo-cred-btn" data-demo="admin@civicpulse.local">
             <span><strong>Administrator</strong> · Elena Vance</span><span class="mono muted">admin@civicpulse.local</span>
           </button>
-        </div>
+        </div>` : ''}
       </div>
     </main>
   `;
@@ -224,6 +228,40 @@ export async function renderLogin(container) {
         email: emailIn.value.trim(),
         password: pwIn.value,
       });
+      if (res.mfa_required) {
+        container.querySelector('.auth-card').innerHTML = `
+          <div class="flex items-center gap-2 mb-2">
+            <span class="brand-mark">${icon('shield', 18)}</span>
+            <h2>Two-Factor Verification</h2>
+          </div>
+          <p class="muted text-sm mb-4">Enter the 6-digit code from your authenticator app or a recovery backup code for <strong>${esc(res.email)}</strong>.</p>
+          <div id="mfa-login-err"></div>
+          <form id="mfa-login-form" class="form-grid">
+            <div class="field">
+              <label class="field-label" for="mfa-login-code">Authentication Code</label>
+              <input id="mfa-login-code" class="input mono" required placeholder="123456 or AB12-CD34" autocomplete="one-time-code" />
+            </div>
+            <button type="submit" class="btn btn-primary w-full">Verify &amp; Sign In</button>
+            <a href="#/login" class="btn btn-ghost btn-sm w-full" style="text-align:center">Back to Sign In</a>
+          </form>
+        `;
+        container.querySelector('#mfa-login-form').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          try {
+            const verified = await api.post('/api/auth/login/mfa', {
+              mfa_token: res.mfa_token,
+              code: container.querySelector('#mfa-login-code').value.trim(),
+            });
+            setState({ user: verified.user, csrfToken: verified.csrf_token });
+            await api.refreshAuth();
+            toast(`Welcome back, ${verified.user.full_name}!`, 'success');
+            window.location.hash = '#/dashboard';
+          } catch (mErr) {
+            container.querySelector('#mfa-login-err').innerHTML = `<div class="alert alert-danger mb-3">${esc(mErr.message)}</div>`;
+          }
+        });
+        return;
+      }
       setState({ user: res.user, csrfToken: res.csrf_token });
       await api.refreshAuth();
       toast(`Welcome back, ${res.user.full_name}!`, 'success');
@@ -234,6 +272,104 @@ export async function renderLogin(container) {
       btn.textContent = 'Sign In';
     }
   });
+}
+
+export async function renderForgotPassword(container) {
+  container.innerHTML = `
+    ${publicNavbar('login')}
+    <main id="main-content" class="auth-wrap">
+      <div class="auth-card">
+        <h2 class="mb-2">Reset Your Password</h2>
+        <p class="muted text-sm mb-5">Enter your account email and we will send you a single-use password reset link.</p>
+        <div id="fp-msg"></div>
+        <form id="fp-form" class="form-grid">
+          <div class="field">
+            <label class="field-label" for="fp-email">Email Address</label>
+            <input id="fp-email" type="email" class="input" required placeholder="you@example.com" />
+          </div>
+          <button type="submit" class="btn btn-primary w-full">Send Reset Link</button>
+        </form>
+        <p class="text-sm muted mt-4" style="text-align:center"><a href="#/login">Back to Sign In</a></p>
+      </div>
+    </main>
+  `;
+  container.querySelector('#fp-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api.post('/api/auth/forgot-password', { email: container.querySelector('#fp-email').value.trim() });
+      const devHtml = r.dev_token
+        ? `<div class="mt-2">Dev reset link: <a href="#/reset-password?token=${encodeURIComponent(r.dev_token)}">Reset password now →</a></div>`
+        : '';
+      container.querySelector('#fp-msg').innerHTML = `<div class="alert alert-info mb-4"><div>${esc(r.message)}${devHtml}</div></div>`;
+    } catch (err) {
+      container.querySelector('#fp-msg').innerHTML = `<div class="alert alert-danger mb-4">${esc(err.message)}</div>`;
+    }
+  });
+}
+
+export async function renderResetPassword(container, queryStr = '') {
+  const params = new URLSearchParams(queryStr);
+  const token = params.get('token') || '';
+  container.innerHTML = `
+    ${publicNavbar('login')}
+    <main id="main-content" class="auth-wrap">
+      <div class="auth-card">
+        <h2 class="mb-2">Set New Password</h2>
+        <p class="muted text-sm mb-5">Choose a strong password (at least 8 characters, including a letter and a number).</p>
+        <div id="rp-msg"></div>
+        <form id="rp-form" class="form-grid">
+          <div class="field">
+            <label class="field-label" for="rp-token">Reset Token</label>
+            <input id="rp-token" class="input mono" value="${esc(token)}" required />
+          </div>
+          <div class="field">
+            <label class="field-label" for="rp-pw">New Password</label>
+            <input id="rp-pw" type="password" class="input" required minlength="8" autocomplete="new-password" />
+          </div>
+          <button type="submit" class="btn btn-primary w-full">Reset Password</button>
+        </form>
+      </div>
+    </main>
+  `;
+  container.querySelector('#rp-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api.post('/api/auth/reset-password', {
+        token: container.querySelector('#rp-token').value.trim(),
+        password: container.querySelector('#rp-pw').value,
+      });
+      toast(r.message, 'success');
+      window.location.hash = '#/login';
+    } catch (err) {
+      container.querySelector('#rp-msg').innerHTML = `<div class="alert alert-danger mb-4">${esc(err.message)}</div>`;
+    }
+  });
+}
+
+export async function renderVerifyEmail(container, queryStr = '') {
+  const params = new URLSearchParams(queryStr);
+  const token = params.get('token') || '';
+  container.innerHTML = `
+    ${publicNavbar('login')}
+    <main id="main-content" class="auth-wrap">
+      <div class="auth-card" style="text-align:center">
+        <h2 class="mb-3">Email Verification</h2>
+        <div id="ve-msg" class="text-sm muted">Verifying token…</div>
+      </div>
+    </main>
+  `;
+  try {
+    await api.post('/api/auth/verify-email', { token });
+    container.querySelector('#ve-msg').innerHTML = `
+      <div class="alert alert-success mb-4">${icon('checkCircle', 16)}<span>Your email address has been verified!</span></div>
+      <a href="${store.user ? '#/profile' : '#/login'}" class="btn btn-primary">Continue</a>
+    `;
+  } catch (err) {
+    container.querySelector('#ve-msg').innerHTML = `
+      <div class="alert alert-danger mb-4">${esc(err.message)}</div>
+      <a href="#/login" class="btn btn-secondary">Back to Sign In</a>
+    `;
+  }
 }
 
 export async function renderRegister(container) {

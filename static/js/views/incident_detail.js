@@ -96,6 +96,7 @@ export async function renderIncidentDetail(container, id) {
         </div>
         <div class="flex wrap gap-2">
           <button type="submit" class="btn btn-primary btn-sm">Assign / Update Task</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-vis">${inc.is_public ? 'Make Private' : 'Make Public'}</button>
           ${inc.status === 'resolved' ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-reopen">Reopen Incident</button>` : ''}
           ${inc.status !== 'resolved' && inc.status !== 'rejected' ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-reject" style="color:var(--danger)">Reject</button>` : ''}
         </div>
@@ -354,6 +355,16 @@ export async function renderIncidentDetail(container, id) {
       try {
         await api.post(`/api/incidents/${id}/verify`, { decision: 'rework', note: container.querySelector('#ver-note').value.trim() });
         toast('Rework requested.', 'warning');
+        renderIncidentDetail(container, id);
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }
+  const visBtn = container.querySelector('#btn-toggle-vis');
+  if (visBtn) {
+    visBtn.addEventListener('click', async () => {
+      try {
+        await api.patch(`/api/incidents/${id}`, { is_public: !inc.is_public });
+        toast(`Incident marked ${inc.is_public ? 'private' : 'public'}.`, 'info');
         renderIncidentDetail(container, id);
       } catch (err) { toast(err.message, 'error'); }
     });

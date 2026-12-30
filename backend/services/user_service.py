@@ -38,7 +38,8 @@ class UserService:
             LEFT JOIN departments d ON d.id = u.department_id
             LEFT JOIN incidents i ON i.assigned_to_id = u.id
             WHERE u.role = 'staff'
-            GROUP BY u.id
+            GROUP BY u.id, u.email, u.full_name, u.role, u.phone, u.job_title, u.is_active,
+                     u.department_id, d.name, u.avatar_initials, u.last_login_at
             ORDER BY u.is_active DESC, active_tasks ASC, u.full_name ASC
             """
         )
@@ -58,7 +59,7 @@ class UserService:
             params.append(role)
         if is_active in ("0", "1"):
             sql += " AND u.is_active = ?"
-            params.append(int(is_active))
+            params.append(self.db.expr_bool(is_active == "1"))
         if q:
             like = f"%{q.strip()}%"
             sql += " AND (u.full_name LIKE ? OR u.email LIKE ? OR u.job_title LIKE ?)"
@@ -68,8 +69,8 @@ class UserService:
         out = []
         for r in rows:
             u = public_user_dict(r)
-            u["reports_count"] = r["reports_count"]
-            u["active_tasks"] = r["active_tasks"]
+            u["reports_count"] = int(r["reports_count"] or 0)
+            u["active_tasks"] = int(r["active_tasks"] or 0)
             out.append(u)
         return out
 
@@ -83,11 +84,14 @@ class UserService:
         role = (data.get("role") or "staff").strip().lower()
         if role not in ("citizen", "staff", "admin"):
             raise ValidationError("Invalid role.", field="role")
-        if self.db.query_one("SELECT id FROM users WHERE email = ?", (email,)):
+        if self.db.query_one("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", (email,)):
             raise ConflictError("Email address already exists.")
         dept_id = data.get("department_id")
         if dept_id not in (None, ""):
-            dept_id = int(dept_id)
+            try:
+                dept_id = int(dept_id)
+            except (TypeError, ValueError):
+                raise ValidationError("Invalid department.", field="department_id")
             if not self.db.query_one("SELECT id FROM departments WHERE id = ?", (dept_id,)):
                 raise ValidationError("Invalid department.", field="department_id")
         else:
@@ -95,7 +99,7 @@ class UserService:
         uid = self.db.execute(
             """
             INSERT INTO users (email, full_name, role, password_hash, phone, department_id, job_title, avatar_initials, is_active)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 email,
@@ -106,6 +110,7 @@ class UserService:
                 dept_id,
                 (data.get("job_title") or "").strip()[:80],
                 make_initials(full_name),
+                self.db.expr_bool(True),
             ),
         )
         self.audit.log(actor["id"], "user.create", "user", uid, {"role": role, "email": email}, ip)
@@ -142,13 +147,12 @@ class UserService:
             params.append(role)
 
         if "is_active" in data:
-            active = 1 if data["is_active"] in (True, 1, "1", "true") else 0
+            active = data["is_active"] in (True, 1, "1", "true")
             if user_id == actor["id"] and not active:
                 raise ValidationError("Administrators cannot deactivate their own account.")
             updates.append("is_active = ?")
-            params.append(active)
+            params.append(self.db.expr_bool(active))
             if not active:
-                # Immediately invalidate active sessions of deactivated user
                 self.db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
         if "department_id" in data:
@@ -156,7 +160,10 @@ class UserService:
             if dval in (None, ""):
                 updates.append("department_id = NULL")
             else:
-                did = int(dval)
+                try:
+                    did = int(dval)
+                except (TypeError, ValueError):
+                    raise ValidationError("Invalid department.", field="department_id")
                 if not self.db.query_one("SELECT id FROM departments WHERE id = ?", (did,)):
                     raise ValidationError("Department not found.", field="department_id")
                 updates.append("department_id = ?")

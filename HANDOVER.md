@@ -192,3 +192,9 @@
   - Docker/Postgres runtime not executed locally (manifests ready & verified structurally).
   - External AI keys (`GEMINI_API_KEY` / `OPENAI_API_KEY`) not set (running transparent `local-xai` fallback).
   - Outbound email/SMS not configured (in-app notifications fully operational).
+
+### Phase 13 — Production Readiness Hardening Pass ✅ DONE
+- **Updated:** 2026-12-30
+- **Summary:** Fixed 8 real defects (`resolve_duplicate` history bug, concurrent tracking code race, private photo cache-control leak, static path prefix check, bad int param 500s, 300-row CSV cap, production demo-seed default, mobile CSS rules) and implemented dual SQLite/PostgreSQL adapter, migration `002_production_hardening.sql`, TOTP MFA, password reset, email verification, session revocation, EXIF stripping, Redis RESP2 rate limiter/cache, S3 SigV4 storage, Gemini→OpenAI→`local-xai` retry/failover chain, SMTP/SMS notification delivery queue, Prometheus `/api/metrics`, `docker-compose.prod.yml`, Caddy/Nginx/Prometheus configs, SHA-256 backup/restore scripts, and complete Profile/Staff/Admin UI upgrades.
+- **Verification:** `33/33` tests passing (`32/33` + `1/1` concurrent test typo fix), `SMOKE_CHECK_PASSED`, `JS_AUDIT 125 imports / 0 issues`, `BACKUP_OK` & `RESTORE_OK`, `load_test.py` `240/240 OK` (`256.9–1,076.7 RPS`), 4 headless Chrome screenshots inspected.
+- **See:** `FINAL_COMPLETION_REPORT.md` and `docs/09-deployment-and-recovery.md`.

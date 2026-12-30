@@ -315,8 +315,9 @@ export async function renderReportForm(container) {
     dropContent.innerHTML = `
       <img src="${url}" alt="Selected preview" style="max-height:170px;border-radius:8px;object-fit:cover"/>
       <div class="text-xs font-semibold">${esc(file.name)} (${Math.round(file.size / 1024)} KB)</div>
-      <span class="text-xs muted">Click to replace</span>
+      <span class="text-xs muted">Click to replace · EXIF GPS stripped on upload</span>
     `;
+    runPreview();
   };
   drop.addEventListener('click', () => fileIn.click());
   fileIn.addEventListener('change', () => { if (fileIn.files[0]) showFile(fileIn.files[0]); });
@@ -333,16 +334,30 @@ export async function renderReportForm(container) {
     const desc = container.querySelector('#rf-desc').value.trim();
     if (title.length < 3 && desc.length < 6) return;
     const out = container.querySelector('#rf-ai-out');
-    out.innerHTML = '<div class="muted text-xs">Analyzing text & checking nearby duplicates…</div>';
+    out.innerHTML = `<div class="muted text-xs">Analyzing ${selectedFile ? 'photo + text' : 'text'} & checking nearby duplicates…</div>`;
     try {
-      const res = await api.post('/api/ai/preview', {
-        title,
-        description: desc,
-        latitude: Number(latEl.value),
-        longitude: Number(lngEl.value),
-        district: container.querySelector('#rf-district').value,
-        category: container.querySelector('#rf-cat').value === 'auto' ? null : container.querySelector('#rf-cat').value,
-      });
+      let res;
+      if (selectedFile) {
+        const fd = new FormData();
+        fd.append('title', title);
+        fd.append('description', desc);
+        fd.append('latitude', latEl.value);
+        fd.append('longitude', lngEl.value);
+        fd.append('district', container.querySelector('#rf-district').value);
+        const catVal = container.querySelector('#rf-cat').value;
+        if (catVal && catVal !== 'auto') fd.append('category', catVal);
+        fd.append('photo', selectedFile);
+        res = await api.postForm('/api/ai/preview', fd);
+      } else {
+        res = await api.post('/api/ai/preview', {
+          title,
+          description: desc,
+          latitude: Number(latEl.value),
+          longitude: Number(lngEl.value),
+          district: container.querySelector('#rf-district').value,
+          category: container.querySelector('#rf-cat').value === 'auto' ? null : container.querySelector('#rf-cat').value,
+        });
+      }
       const dupHtml = (res.duplicate_candidates || []).length
         ? `<div class="mt-3 flex-col gap-2">
              <div class="text-xs font-bold" style="color:var(--warning)">⚠ ${res.duplicate_candidates.length} possible duplicate(s) nearby:</div>
@@ -361,6 +376,8 @@ export async function renderReportForm(container) {
 
       out.innerHTML = `
         <div class="flex-col gap-2">
+          <div class="flex items-center justify-between"><span class="muted text-xs">Active Provider</span>${aiBadge(res.provider || 'local-xai')}</div>
+          <div class="flex items-center justify-between"><span class="muted text-xs">Mode</span><span class="text-xs font-semibold">${res.external ? 'External AI' : (res.fallback_used ? 'Local Fallback (after error)' : 'Local XAI Fallback')}</span></div>
           <div class="flex items-center justify-between"><span class="muted text-xs">Suggested Category</span><strong class="text-xs">${esc(res.suggested_category_label)}</strong></div>
           <div class="flex items-center justify-between"><span class="muted text-xs">Suggested Severity</span>${severityBadge(res.suggested_severity)}</div>
           <div class="flex items-center justify-between"><span class="muted text-xs">Priority / Urgency</span><strong class="mono text-xs">${res.priority_score} / 100</strong></div>

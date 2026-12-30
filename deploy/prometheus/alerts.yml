@@ -1,0 +1,38 @@
+groups:
+  - name: civicpulse_alerts
+    rules:
+      - alert: CivicPulseDown
+        expr: up{job="civicpulse"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "CivicPulse application is down"
+          description: "Prometheus cannot scrape CivicPulse for more than 1 minute."
+
+      - alert: CivicPulseDatabaseUnreachable
+        expr: civicpulse_db_up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "CivicPulse database unreachable"
+          description: "Health metric civicpulse_db_up is 0."
+
+      - alert: CivicPulseHigh5xxRate
+        expr: sum(rate(civicpulse_http_requests_total{status=~"5.."}[5m])) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated HTTP 5xx error rate"
+          description: "More than 0.5 HTTP 5xx responses/sec over the last 5 minutes."
+
+      - alert: CivicPulseDuplicateBacklog
+        expr: civicpulse_duplicates_pending > 50
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "Large AI duplicate review backlog"
+          description: "Over 50 AI duplicate flags are waiting for administrator review."

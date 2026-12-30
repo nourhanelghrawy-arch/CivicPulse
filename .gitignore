@@ -1,11 +1,64 @@
-# CivicPulse gitignore
+# CivicPulse — Git Ignore Rules
+
+# Secrets & Environment Variables (keep .env.example)
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+credentials.json
+*service-account*.json
+secrets/
+
+# Local Databases, Uploads, Backups & Sensitive Runtime Data
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db.pre-restore
+*.sqlite
+*.sqlite3
+*.dump
+*.manifest.json
+
+# Python & Virtual Environments
 __pycache__/
-*.pyc
-data/*.db
-data/*.db-wal
-data/*.db-shm
-data/uploads/
-data/backups/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.Python
+
+# Testing, Coverage & Security Scan Outputs
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+trivy-results.sarif
+test-results/
+playwright-report/
+
+# Node / Build Noise (if ever used)
+node_modules/
+dist/
+build/
+
+# Logs & Temporary Files
 *.log
+*.tmp
+*.swp
+*.swo
+
+# OS & Editor Metadata
 .DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

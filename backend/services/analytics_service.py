@@ -1,4 +1,4 @@
-"""Operational & public analytics service (Agent 8 & Agent 14)."""
+"""Operational & public analytics service with dual SQLite/Postgres SQL & optional caching (Agent 8 & Agent 14)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -7,24 +7,34 @@ from typing import Any
 from ..ai.local_engine import CATEGORY_LABELS
 from ..ai.service import AIService
 from ..db import Database
-from ..security import utc_iso, utc_now
+from ..security import SimpleCache, utc_iso, utc_now
 
 
 class AnalyticsService:
-    def __init__(self, db: Database, ai: AIService):
+    def __init__(self, db: Database, ai: AIService, cache: SimpleCache | None = None, cache_ttl: int = 15):
         self.db = db
         self.ai = ai
+        self.cache = cache
+        self.cache_ttl = cache_ttl
+
+    def invalidate(self) -> None:
+        if self.cache:
+            self.cache.invalidate_prefix("analytics:")
 
     def public_summary(self) -> dict[str, Any]:
+        if self.cache:
+            cached = self.cache.get_json("analytics:public")
+            if cached is not None:
+                return cached
+        hrs_expr = self.db.expr_hours_between("resolved_at", "created_at")
         row = self.db.query_one(
-            """
+            f"""
             SELECT
                 COUNT(*) AS total_reports,
                 SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved_count,
                 SUM(CASE WHEN status NOT IN ('resolved', 'duplicate', 'rejected') THEN 1 ELSE 0 END) AS active_count,
                 SUM(CASE WHEN status IN ('in_progress', 'assigned') THEN 1 ELSE 0 END) AS in_progress_count,
-                AVG(CASE WHEN status = 'resolved' AND resolved_at IS NOT NULL
-                    THEN (julianday(resolved_at) - julianday(created_at)) * 24.0 END) AS avg_resolution_hours
+                AVG(CASE WHEN status = 'resolved' AND resolved_at IS NOT NULL THEN {hrs_expr} END) AS avg_resolution_hours
             FROM incidents
             WHERE is_public = 1
             """
@@ -33,7 +43,7 @@ class AnalyticsService:
         resolved = int(row["resolved_count"] or 0) if row else 0
         rate = round((resolved / total) * 100, 1) if total > 0 else 0.0
         avg_h = round(float(row["avg_resolution_hours"]), 1) if row and row["avg_resolution_hours"] is not None else 0.0
-        return {
+        result = {
             "total_reports": total,
             "resolved_count": resolved,
             "active_count": int(row["active_count"] or 0) if row else 0,
@@ -42,11 +52,17 @@ class AnalyticsService:
             "avg_resolution_hours": avg_h,
             "ai_status": self.ai.status(),
         }
+        if self.cache:
+            self.cache.set_json("analytics:public", result, self.cache_ttl)
+        return result
 
     def dashboard(self) -> dict[str, Any]:
         now_s = utc_iso()
+        hrs_expr = self.db.expr_hours_between("resolved_at", "created_at")
+        date_created = self.db.expr_date_str("created_at")
+        date_resolved = self.db.expr_date_str("resolved_at")
         kpis = self.db.query_one(
-            """
+            f"""
             SELECT
                 COUNT(*) AS total_incidents,
                 SUM(CASE WHEN status NOT IN ('resolved', 'duplicate', 'rejected') THEN 1 ELSE 0 END) AS open_incidents,
@@ -56,8 +72,7 @@ class AnalyticsService:
                 SUM(CASE WHEN status = 'duplicate' THEN 1 ELSE 0 END) AS duplicate_incidents,
                 SUM(CASE WHEN severity = 'critical' AND status NOT IN ('resolved', 'duplicate', 'rejected') THEN 1 ELSE 0 END) AS critical_open,
                 SUM(CASE WHEN due_date IS NOT NULL AND due_date < ? AND status NOT IN ('resolved', 'duplicate', 'rejected') THEN 1 ELSE 0 END) AS sla_overdue,
-                AVG(CASE WHEN status = 'resolved' AND resolved_at IS NOT NULL
-                    THEN (julianday(resolved_at) - julianday(created_at)) * 24.0 END) AS avg_resolution_hours
+                AVG(CASE WHEN status = 'resolved' AND resolved_at IS NOT NULL THEN {hrs_expr} END) AS avg_resolution_hours
             FROM incidents
             """,
             (now_s,),
@@ -94,16 +109,16 @@ class AnalyticsService:
         today = utc_now().date()
         days = [(today - dt.timedelta(days=i)).isoformat() for i in range(13, -1, -1)]
         created_rows = {
-            r["d"]: r["c"]
+            r["d"]: int(r["c"])
             for r in self.db.query_all(
-                "SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS c FROM incidents WHERE created_at >= ? GROUP BY d",
+                f"SELECT {date_created} AS d, COUNT(*) AS c FROM incidents WHERE created_at >= ? GROUP BY {date_created}",
                 (days[0],),
             )
         }
         resolved_rows = {
-            r["d"]: r["c"]
+            r["d"]: int(r["c"])
             for r in self.db.query_all(
-                "SELECT substr(resolved_at, 1, 10) AS d, COUNT(*) AS c FROM incidents WHERE resolved_at IS NOT NULL AND resolved_at >= ? GROUP BY d",
+                f"SELECT {date_resolved} AS d, COUNT(*) AS c FROM incidents WHERE resolved_at IS NOT NULL AND resolved_at >= ? GROUP BY {date_resolved}",
                 (days[0],),
             )
         }
@@ -122,7 +137,7 @@ class AnalyticsService:
             LEFT JOIN departments d ON d.id = u.department_id
             LEFT JOIN incidents i ON i.assigned_to_id = u.id
             WHERE u.role = 'staff' AND u.is_active = 1
-            GROUP BY u.id
+            GROUP BY u.id, u.full_name, u.job_title, d.name, u.avatar_initials
             ORDER BY resolved_tasks DESC, active_tasks ASC
             """
         )

@@ -219,12 +219,14 @@ class CivicPulseHTTPServer(ThreadingHTTPServer):
         logger: JsonLogger,
         auth_loader: Callable[[str | None], tuple[dict | None, dict | None]],
         rate_limit_check: Callable[[Request], None],
+        metrics: Any = None,
     ):
         self.router = router
         self.config = config
         self.logger = logger
         self.auth_loader = auth_loader
         self.rate_limit_check = rate_limit_check
+        self.metrics = metrics
         super().__init__(server_address, _Handler)
 
 
@@ -272,6 +274,10 @@ class _Handler(BaseHTTPRequestHandler):
             if length > 0:
                 body = self.rfile.read(length)
 
+        raw_ip = self.client_address[0] if self.client_address else "unknown"
+        if self.server.config.trust_proxy and headers.get("x-forwarded-for"):
+            raw_ip = headers["x-forwarded-for"].split(",")[0].strip() or raw_ip
+
         req = Request(
             method=self.command.upper(),
             path=path,
@@ -279,7 +285,7 @@ class _Handler(BaseHTTPRequestHandler):
             headers=headers,
             cookies=cookies,
             body=body,
-            client_ip=self.client_address[0] if self.client_address else "unknown",
+            client_ip=raw_ip,
         )
 
         resp: Response
@@ -314,6 +320,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         self._send_response(resp, headers)
         dur_ms = round((time.perf_counter() - t0) * 1000, 2)
+        if self.server.metrics is not None and path.startswith("/api/"):
+            self.server.metrics.record_http(req.method, path, resp.status, dur_ms)
         if path.startswith("/api/") or resp.status >= 400:
             self.server.logger.info(
                 "http_request",
@@ -336,7 +344,7 @@ class _Handler(BaseHTTPRequestHandler):
         if ".." in rel or rel.startswith("/"):
             return Response.json({"error": {"code": "FORBIDDEN", "message": "Invalid path."}}, status=403)
         candidate = (static_root / rel).resolve()
-        if not str(candidate).startswith(str(static_root)):
+        if not candidate.is_relative_to(static_root):
             return Response.json({"error": {"code": "FORBIDDEN", "message": "Invalid path."}}, status=403)
         if not candidate.is_file():
             # SPA fallback for extension-less routes
@@ -352,7 +360,16 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_response(self, resp: Response, req_headers: dict[str, str]) -> None:
         payload = resp.body
         out_headers = list(resp.headers)
-        apply_security_headers(out_headers, is_api=resp.is_api)
+        is_https = (
+            self.server.config.trust_proxy
+            and req_headers.get("x-forwarded-proto", "").lower() == "https"
+        )
+        apply_security_headers(
+            out_headers,
+            is_api=resp.is_api,
+            is_https=is_https,
+            is_prod=(self.server.config.env == "production"),
+        )
 
         # Gzip compress compressible responses >= 1KB when client accepts it
         accept_enc = req_headers.get("accept-encoding", "")

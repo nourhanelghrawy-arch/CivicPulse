@@ -1,0 +1,4 @@
+# CivicPulse Optional Production Dependencies
+# Installed automatically in Dockerfile when INSTALL_PROD_DEPS=true (default in prod builds).
+psycopg[binary]>=3.2.0,<4.0.0
+Pillow>=10.4.0,<12.0.0
